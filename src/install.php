@@ -43,6 +43,17 @@ if (file_exists($logSrc)) {
     chgrp($logDst, 'asterisk');
 }
 
+// Copy agent lookup helper script
+$agentSrc = __DIR__ . '/agi-bin/transcription-agent.php';
+$agentDst = $agiBin . '/transcription-agent.php';
+
+if (file_exists($agentSrc)) {
+    copy($agentSrc, $agentDst);
+    chmod($agentDst, 0755);
+    chown($agentDst, 'asterisk');
+    chgrp($agentDst, 'asterisk');
+}
+
 // Hook into FreePBX's recording system via MIXMON_POST global variable.
 // When set, FreePBX's sub-record-check passes this as the post-recording
 // command to MixMonitor, which runs it after each recording completes.

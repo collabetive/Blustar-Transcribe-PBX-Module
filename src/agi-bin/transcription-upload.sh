@@ -13,6 +13,7 @@ set -uo pipefail
 CONF_FILE="/etc/asterisk/transcription.conf"
 LOG_TAG="transcription-upload"
 LOG_HELPER="/var/lib/asterisk/agi-bin/transcription-log.php"
+AGENT_HELPER="/var/lib/asterisk/agi-bin/transcription-agent.php"
 MONITOR_DIR="/var/spool/asterisk/monitor"
 
 # Log to database via helper script
@@ -66,13 +67,31 @@ fi
 
 SERVER_PORT="${SERVER_PORT:-8600}"
 
+# --- Resolve who answered ---
+# Queue (and ring group) recordings only carry the queue number in their name;
+# the helper reads the agent from Asterisk's queue_log / CDR. Blank when unknown.
+AGENT_EXT=""
+AGENT_NAME=""
+QUEUE=""
+if [ -x "$AGENT_HELPER" ]; then
+    mapfile -t AGENT_INFO < <(/usr/bin/php "$AGENT_HELPER" "$FILENAME" 2>/dev/null)
+    AGENT_EXT="${AGENT_INFO[0]:-}"
+    AGENT_NAME="${AGENT_INFO[1]:-}"
+    QUEUE="${AGENT_INFO[2]:-}"
+    logger -t "$LOG_TAG" "Agent for $FILENAME: ext='${AGENT_EXT}' name='${AGENT_NAME}' queue='${QUEUE}'"
+fi
+
 # --- Upload file and trigger transcription in one request ---
 logger -t "$LOG_TAG" "Uploading $FILENAME to http://${SERVER_HOST}:${SERVER_PORT}/upload"
 
+# --form-string sends the agent values verbatim (-F would treat a leading @ or < as a file).
 RESPONSE=$(curl -s -w "\n%{http_code}" \
     -X POST \
     -H "X-API-KEY: ${API_KEY}" \
     -F "file=@${RECORDING_PATH}" \
+    --form-string "agent_ext=${AGENT_EXT}" \
+    --form-string "agent_name=${AGENT_NAME}" \
+    --form-string "queue=${QUEUE}" \
     --connect-timeout 10 \
     --max-time 300 \
     "http://${SERVER_HOST}:${SERVER_PORT}/upload" 2>&1)

@@ -381,4 +381,217 @@ class Blustartranscription extends \FreePBX_Helpers implements \BMO
             'message' => implode('. ', $results),
         ];
     }
+
+    // --- Agent lookup ---
+
+    /**
+     * Resolve who answered a call from Asterisk's own records.
+     *
+     * FreePBX names queue recordings q-<queue>-<callerid>-...-<uniqueid>, so the
+     * filename never carries the agent. Asterisk does record it, keyed on the
+     * caller channel's uniqueid (the trailing "epoch.seq" of every recording):
+     *
+     *   1. queue_log CONNECT   -> queue + member name, written the moment an agent answers
+     *   2. CDR rows (linkedid)  -> the answered extension; also covers direct and ring-group calls
+     *   3. FreePBX users table  -> display name for an extension, or extension for a unique name
+     *
+     * Every value is '' when unknown. Never throws.
+     */
+    public function lookupAgent(string $uniqueid): array
+    {
+        $agent = ['extension' => '', 'name' => '', 'queue' => ''];
+        if ($uniqueid === '') {
+            return $agent;
+        }
+
+        try {
+            $peerUniqueid = '';
+            $connect = $this->queueConnectEvent($uniqueid);
+            if ($connect !== null) {
+                $agent['queue'] = $connect['queue'];
+                $peerUniqueid  = $connect['peer_uniqueid'];
+                // FreePBX normally logs the member's display name; some setups log the interface.
+                $ext = $this->extensionFromChannel($connect['agent']);
+                if ($ext !== '') {
+                    $agent['extension'] = $ext;
+                } else {
+                    $agent['name'] = $connect['agent'];
+                }
+            }
+
+            if ($agent['extension'] === '') {
+                $agent['extension'] = $this->answeredExtensionFromCdr($uniqueid, $peerUniqueid, $agent['queue']);
+            }
+            if ($agent['extension'] === '' && $agent['name'] !== '') {
+                $agent['extension'] = $this->extensionForName($agent['name']);
+            }
+            if ($agent['name'] === '' && $agent['extension'] !== '') {
+                $agent['name'] = $this->nameForExtension($agent['extension']);
+            }
+        } catch (\Throwable $e) {
+            error_log('blustartranscription: agent lookup failed for ' . $uniqueid . ': ' . $e->getMessage());
+        }
+
+        return $agent;
+    }
+
+    /** Extract the uniqueid ("1712345678.123") from a recording filename, or '' if absent. */
+    public static function uniqueidFromFilename(string $filename): string
+    {
+        $stem = basename($filename);
+        if (preg_match('/^\d+\.\d+$/', $stem)) {
+            return $stem;
+        }
+        return preg_match('/-(\d+\.\d+)(?:\.\w+)?$/', $stem, $m) ? $m[1] : '';
+    }
+
+    /**
+     * The queue_log CONNECT event for a call: from the queuelog table when queue_log is routed
+     * to the CDR database, otherwise from the flat file. Keys: queue, agent, peer_uniqueid.
+     */
+    private function queueConnectEvent(string $uniqueid): ?array
+    {
+        $cdr = $this->cdrDb();
+        if ($cdr !== null) {
+            try {
+                $stmt = $cdr->prepare(
+                    "SELECT queuename, agent, data2 FROM queuelog WHERE callid = ? AND event = 'CONNECT' ORDER BY time LIMIT 1"
+                );
+                $stmt->execute([$uniqueid]);
+                $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+                if ($row) {
+                    return [
+                        'queue'         => (string) $row['queuename'],
+                        'agent'         => (string) $row['agent'],
+                        'peer_uniqueid' => (string) $row['data2'],
+                    ];
+                }
+            } catch (\PDOException) {
+                // No queuelog table on this box; fall through to the file.
+            }
+        }
+
+        $file = '/var/log/asterisk/queue_log';
+        if (is_readable($file)) {
+            $lines = [];
+            exec('grep -F -- ' . escapeshellarg('|' . $uniqueid . '|') . ' ' . escapeshellarg($file), $lines);
+            foreach ($lines as $line) {
+                // time|callid|queuename|agent|event|data1|data2|data3...
+                $f = explode('|', trim($line));
+                if (($f[1] ?? '') === $uniqueid && ($f[4] ?? '') === 'CONNECT') {
+                    return [
+                        'queue'         => $f[2] ?? '',
+                        'agent'         => $f[3] ?? '',
+                        'peer_uniqueid' => $f[6] ?? '',
+                    ];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The extension that answered, from CDR rows sharing the caller's linkedid.
+     * CDRs are posted at channel teardown, so they can trail the recording by a
+     * moment; the CLI helper retries to cover that.
+     */
+    private function answeredExtensionFromCdr(string $uniqueid, string $peerUniqueid, string $queue): string
+    {
+        $cdr = $this->cdrDb();
+        if ($cdr === null) {
+            return '';
+        }
+
+        $candidates = [];
+
+        if ($peerUniqueid !== '') {
+            $stmt = $cdr->prepare('SELECT channel FROM cdr WHERE uniqueid = ? LIMIT 1');
+            $stmt->execute([$peerUniqueid]);
+            $candidates[] = $this->extensionFromChannel((string) $stmt->fetchColumn());
+        }
+
+        $stmt = $cdr->prepare(
+            "SELECT channel, dst, dstchannel FROM cdr WHERE linkedid = ? AND disposition = 'ANSWERED' ORDER BY calldate"
+        );
+        $stmt->execute([$uniqueid]);
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $candidates[] = $this->extensionFromChannel((string) $row['dstchannel']);
+            if (preg_match('/^\d{2,7}$/', (string) $row['dst']) && (string) $row['dst'] !== $queue) {
+                $candidates[] = (string) $row['dst'];
+            }
+            $candidates[] = $this->extensionFromChannel((string) $row['channel']);
+        }
+
+        $candidates = array_values(array_unique(array_filter($candidates)));
+        // Prefer a candidate that is a real extension: dst can also be a ring group or queue number.
+        foreach ($candidates as $ext) {
+            if ($this->nameForExtension($ext) !== '') {
+                return $ext;
+            }
+        }
+        return $candidates[0] ?? '';
+    }
+
+    /** "Local/201@from-queue-0000000a;1" or "PJSIP/201-00000abc" -> "201"; '' for anything else. */
+    private function extensionFromChannel(string $channel): string
+    {
+        return preg_match('#^(?:Local|PJSIP|SIP|IAX2)/(\d{2,7})[@-]#', $channel, $m) ? $m[1] : '';
+    }
+
+    private function nameForExtension(string $extension): string
+    {
+        $stmt = \FreePBX::Database()->prepare('SELECT name FROM users WHERE extension = ? LIMIT 1');
+        $stmt->execute([$extension]);
+        return (string) ($stmt->fetchColumn() ?: '');
+    }
+
+    /** Extension for a display name, only when exactly one extension carries that name. */
+    private function extensionForName(string $name): string
+    {
+        $stmt = \FreePBX::Database()->prepare('SELECT extension FROM users WHERE name = ? LIMIT 2');
+        $stmt->execute([$name]);
+        $rows = $stmt->fetchAll(\PDO::FETCH_COLUMN);
+        return count($rows) === 1 ? (string) $rows[0] : '';
+    }
+
+    /**
+     * PDO handle to the CDR database. Honours the CDRDB* advanced settings and falls
+     * back to the main FreePBX credentials, as the stock cdr module does. null if unreachable.
+     */
+    private function cdrDb(): ?\PDO
+    {
+        static $pdo = false;
+        if ($pdo !== false) {
+            return $pdo;
+        }
+
+        $get = static function (string $key): string {
+            $v = \FreePBX::Config()->get($key);
+            if ($v === null || $v === false || $v === '') {
+                global $amp_conf;
+                $v = $amp_conf[$key] ?? '';
+            }
+            return (string) $v;
+        };
+
+        $host = $get('CDRDBHOST') ?: ($get('AMPDBHOST') ?: 'localhost');
+        $port = $get('CDRDBPORT') ?: ($get('AMPDBPORT') ?: '3306');
+        $name = $get('CDRDBNAME') ?: 'asteriskcdrdb';
+        $user = $get('CDRDBUSER') ?: $get('AMPDBUSER');
+        $pass = $get('CDRDBPASS') ?: $get('AMPDBPASS');
+
+        try {
+            $pdo = new \PDO(
+                "mysql:host={$host};port={$port};dbname={$name};charset=utf8mb4",
+                $user,
+                $pass,
+                [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION, \PDO::ATTR_TIMEOUT => 5]
+            );
+        } catch (\PDOException $e) {
+            error_log('blustartranscription: cannot connect to CDR database: ' . $e->getMessage());
+            $pdo = null;
+        }
+        return $pdo;
+    }
 }

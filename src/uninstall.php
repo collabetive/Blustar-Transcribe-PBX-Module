@@ -27,6 +27,7 @@ $db->query("DROP TABLE IF EXISTS transcription_log");
 $scripts = [
     '/var/lib/asterisk/agi-bin/transcription-upload.sh',
     '/var/lib/asterisk/agi-bin/transcription-log.php',
+    '/var/lib/asterisk/agi-bin/transcription-agent.php',
 ];
 foreach ($scripts as $script) {
     if (file_exists($script)) {
