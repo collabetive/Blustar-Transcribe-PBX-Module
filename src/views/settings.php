@@ -6,6 +6,7 @@ if (!defined('FREEPBX_IS_AUTH')) {
 
 $settings = $module->getAllSettings();
 $enabled = $settings['enabled'] === 'true';
+$connector = $settings['delivery'] === 'connector';
 
 ?>
 
@@ -45,12 +46,40 @@ $enabled = $settings['enabled'] === 'true';
                     </div>
                 </div>
             </div>
+
+            <div class="element-container">
+                <div class="row">
+                    <div class="col-md-12">
+                        <div class="row">
+                            <div class="form-group">
+                                <div class="col-md-3">
+                                    <label class="control-label" for="delivery">Delivery</label>
+                                    <i class="fa fa-question-circle fpbx-help-icon" data-for="delivery"></i>
+                                </div>
+                                <div class="col-md-9">
+                                    <span class="radioset">
+                                        <input type="radio" name="delivery" id="delivery_connector" value="connector" <?= $connector ? 'checked' : '' ?>>
+                                        <label for="delivery_connector">Connector (Service Bus)</label>
+                                        <input type="radio" name="delivery" id="delivery_http" value="http" <?= !$connector ? 'checked' : '' ?>>
+                                        <label for="delivery_http">Direct HTTP (legacy)</label>
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="row hidden" data-id="delivery" data-help>
+                            <div class="col-md-12">
+                                <span class="help-block fpbx-help-block">Connector: the blustar-transcribe-connector Docker container on this PBX uploads each recording to BluStar storage and notifies the transcription server over Azure Service Bus. Its settings live in the container's .env file. Direct HTTP: this PBX uploads straight to the transcription server below.</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
-    <div class="section" data-id="server">
+    <div class="section <?= $connector ? 'hidden' : '' ?>" data-id="server" id="server-section">
         <div class="section-title">
-            <h3>Transcription Server</h3>
+            <h3>Transcription Server (Direct HTTP)</h3>
         </div>
         <div class="section-body">
             <div class="element-container">
@@ -65,7 +94,7 @@ $enabled = $settings['enabled'] === 'true';
                                 <div class="col-md-9">
                                     <input type="text" class="form-control" id="server_host" name="server_host"
                                            value="<?= htmlspecialchars($settings['server_host']) ?>"
-                                           placeholder="192.168.1.100 or transcribe.example.com" required>
+                                           placeholder="192.168.1.100 or transcribe.example.com">
                                 </div>
                             </div>
                         </div>
@@ -115,7 +144,7 @@ $enabled = $settings['enabled'] === 'true';
                                 <div class="col-md-9">
                                     <div class="input-group">
                                         <input type="password" class="form-control" id="api_key" name="api_key"
-                                               value="<?= htmlspecialchars($settings['api_key']) ?>" required>
+                                               value="<?= htmlspecialchars($settings['api_key']) ?>">
                                         <span class="input-group-btn">
                                             <button class="btn btn-default" type="button" id="toggle-api-key">
                                                 <i class="fa fa-eye"></i>

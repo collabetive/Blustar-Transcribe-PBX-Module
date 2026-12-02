@@ -6,7 +6,14 @@ class Blustartranscription extends \FreePBX_Helpers implements \BMO
 {
     private const CONF_FILE = '/etc/asterisk/transcription.conf';
 
+    /** The transcribe connector container's spool, shared with it by a bind mount. */
+    public const SPOOL_DIR = '/var/spool/asterisk/blustar-transcribe';
+
+    /** The connector rewrites its heartbeat every few seconds; older than this means it is down. */
+    private const HEARTBEAT_MAX_AGE = 120;
+
     private const DEFAULTS = [
+        'delivery'           => 'http',
         'server_host'        => '',
         'server_port'        => '8600',
         'api_key'            => '',
@@ -146,12 +153,22 @@ class Blustartranscription extends \FreePBX_Helpers implements \BMO
             }
         }
 
-        foreach ($clean as $key => $value) {
-            $this->setConfig($key, $value);
+        // The transcription server's address and key are only used for direct HTTP delivery
+        $delivery = $clean['delivery'] ?? $this->getSettingValue('delivery');
+        if ($delivery === 'http') {
+            $host = $clean['server_host'] ?? $this->getSettingValue('server_host');
+            $key  = $clean['api_key'] ?? $this->getSettingValue('api_key');
+            if ($host === '' || $key === '') {
+                throw new \InvalidArgumentException('Server host and API key are required for direct HTTP delivery');
+            }
         }
 
         // Radio buttons always send a value, but normalize to 'true'/'false'
         $enabledVal = ($post['enabled'] ?? 'false') === 'true' ? 'true' : 'false';
+
+        foreach ($clean as $key => $value) {
+            $this->setConfig($key, $value);
+        }
         $this->setConfig('enabled', $enabledVal);
 
         $this->writeConfFile();
@@ -166,9 +183,15 @@ class Blustartranscription extends \FreePBX_Helpers implements \BMO
     private function validateSetting(string $key, string $value): string
     {
         switch ($key) {
+            case 'delivery':
+                if (!in_array($value, ['connector', 'http'], true)) {
+                    throw new \InvalidArgumentException('Delivery must be connector or http');
+                }
+                return $value;
+
             case 'server_host':
                 if ($value === '') {
-                    throw new \InvalidArgumentException('Server host is required');
+                    return ''; // required only for direct HTTP delivery, checked in saveSettings()
                 }
                 $isIp = filter_var($value, FILTER_VALIDATE_IP) !== false;
                 $isHost = strlen($value) <= 253
@@ -239,8 +262,35 @@ class Blustartranscription extends \FreePBX_Helpers implements \BMO
         $stmt->execute([$filename, $status, $errorMsg]);
     }
 
+    /**
+     * Move the connector's outcomes (results/*.json, one per recording) into the
+     * transfer log. The connector cannot reach the FreePBX database, so it drops
+     * these files instead. Returns how many were imported.
+     */
+    public function ingestConnectorResults(): int
+    {
+        $files = glob(self::SPOOL_DIR . '/results/*.json') ?: [];
+        $imported = 0;
+        foreach ($files as $file) {
+            $data = json_decode((string) @file_get_contents($file), true);
+            if (is_array($data) && isset($data['fileName'], $data['status'])) {
+                $status = $data['status'] === 'success' ? 'success' : 'error';
+                $this->addLog((string) $data['fileName'], $status, substr((string) ($data['error'] ?? ''), 0, 2000));
+                $imported++;
+            }
+            @unlink($file);
+        }
+        return $imported;
+    }
+
     public function getLogs(int $page = 1, int $perPage = 50, string $statusFilter = ''): array
     {
+        try {
+            $this->ingestConnectorResults();
+        } catch (\Throwable $e) {
+            // Never let a bad result file break the log page
+        }
+
         $db = \FreePBX::Database();
         $offset = ($page - 1) * $perPage;
 
@@ -291,6 +341,10 @@ class Blustartranscription extends \FreePBX_Helpers implements \BMO
 
     public function testApiConnection(): array
     {
+        if ($this->getSettingValue('delivery') === 'connector') {
+            return $this->testConnector();
+        }
+
         $host = $this->getSettingValue('server_host');
         $port = $this->getSettingValue('server_port');
         $apiKey = $this->getSettingValue('api_key');
@@ -379,6 +433,46 @@ class Blustartranscription extends \FreePBX_Helpers implements \BMO
         return [
             'success' => true,
             'message' => implode('. ', $results),
+        ];
+    }
+
+    /**
+     * Connector mode: the container writes a heartbeat file (JSON) into the spool
+     * every few seconds with what it is doing. Report whether it is alive and healthy.
+     */
+    public function testConnector(): array
+    {
+        $file = self::SPOOL_DIR . '/heartbeat.json';
+        if (!is_file($file)) {
+            return [
+                'success' => false,
+                'message' => 'Transcribe connector not running: no heartbeat at ' . $file
+                    . '. Start the blustar-transcribe-connector container on this PBX.',
+            ];
+        }
+
+        $age = time() - (int) filemtime($file);
+        $hb  = json_decode((string) @file_get_contents($file), true) ?: [];
+        $pending = (int) ($hb['pending'] ?? 0);
+        $lastError = (string) ($hb['lastError'] ?? '');
+
+        if ($age > self::HEARTBEAT_MAX_AGE) {
+            return [
+                'success' => false,
+                'message' => "Transcribe connector heartbeat is {$age}s old — the container looks stopped. {$pending} recording(s) waiting.",
+            ];
+        }
+
+        $parts = ["Connector running (heartbeat {$age}s ago)", "{$pending} recording(s) waiting"];
+        if (!empty($hb['lastSentAt'])) {
+            $parts[] = 'last sent ' . $hb['lastSentAt'];
+        }
+        if ($lastError !== '') {
+            $parts[] = 'last error: ' . $lastError;
+        }
+        return [
+            'success' => ($hb['healthy'] ?? true) && $lastError === '',
+            'message' => implode('. ', $parts),
         ];
     }
 

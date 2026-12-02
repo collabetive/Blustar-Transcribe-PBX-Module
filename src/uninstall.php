@@ -28,7 +28,10 @@ $scripts = [
     '/var/lib/asterisk/agi-bin/transcription-upload.sh',
     '/var/lib/asterisk/agi-bin/transcription-log.php',
     '/var/lib/asterisk/agi-bin/transcription-agent.php',
+    '/var/lib/asterisk/agi-bin/transcription-queue.php',
 ];
+// The connector spool (/var/spool/asterisk/blustar-transcribe) is left in place:
+// it may hold recordings the connector has not sent yet.
 foreach ($scripts as $script) {
     if (file_exists($script)) {
         unlink($script);

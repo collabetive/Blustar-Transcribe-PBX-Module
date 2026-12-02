@@ -2,7 +2,10 @@
 set -uo pipefail
 
 # FreePBX Transcription Module - Post-call recording upload script
-# Uploads recording to transcription server via HTTP and triggers transcription.
+# DELIVERY=connector (default for new installs): hands the recording to the
+#   BluStar transcribe connector container, which uploads it to blob storage and
+#   sends it to the transcription server over Azure Service Bus.
+# DELIVERY=http (legacy): uploads it straight to the transcription server.
 #
 # Called by FreePBX after a call recording completes.
 # Usage (full path mode):   transcription-upload.sh /full/path/to/recording.wav
@@ -14,6 +17,7 @@ CONF_FILE="/etc/asterisk/transcription.conf"
 LOG_TAG="transcription-upload"
 LOG_HELPER="/var/lib/asterisk/agi-bin/transcription-log.php"
 AGENT_HELPER="/var/lib/asterisk/agi-bin/transcription-agent.php"
+QUEUE_HELPER="/var/lib/asterisk/agi-bin/transcription-queue.php"
 MONITOR_DIR="/var/spool/asterisk/monitor"
 
 # Log to database via helper script
@@ -59,8 +63,10 @@ if [ ! -f "$RECORDING_PATH" ]; then
     exit 1
 fi
 
+DELIVERY="${DELIVERY:-http}"
+
 # Validate required config
-if [ -z "$SERVER_HOST" ] || [ -z "$API_KEY" ]; then
+if [ "$DELIVERY" = "http" ] && { [ -z "${SERVER_HOST:-}" ] || [ -z "${API_KEY:-}" ]; }; then
     logger -t "$LOG_TAG" "ERROR: Missing required config (SERVER_HOST or API_KEY)"
     exit 1
 fi
@@ -81,7 +87,23 @@ if [ -x "$AGENT_HELPER" ]; then
     logger -t "$LOG_TAG" "Agent for $FILENAME: ext='${AGENT_EXT}' name='${AGENT_NAME}' queue='${QUEUE}'"
 fi
 
-# --- Upload file and trigger transcription in one request ---
+# --- Connector: queue the recording for the transcribe connector container ---
+if [ "$DELIVERY" = "connector" ]; then
+    ERR_FILE=$(mktemp)
+    if /usr/bin/php "$QUEUE_HELPER" "$RECORDING_PATH" "$AGENT_EXT" "$AGENT_NAME" "$QUEUE" 2>"$ERR_FILE"; then
+        rm -f "$ERR_FILE"
+        logger -t "$LOG_TAG" "Queued $FILENAME for the transcribe connector"
+        log_result "$FILENAME" "queued" ""
+        exit 0
+    fi
+    ERR=$(head -c 500 "$ERR_FILE" 2>/dev/null)
+    rm -f "$ERR_FILE"
+    logger -t "$LOG_TAG" "ERROR: Could not queue $FILENAME for the connector: $ERR"
+    log_result "$FILENAME" "error" "Could not queue for connector: $ERR"
+    exit 1
+fi
+
+# --- Direct HTTP (legacy): upload file and trigger transcription in one request ---
 logger -t "$LOG_TAG" "Uploading $FILENAME to http://${SERVER_HOST}:${SERVER_PORT}/upload"
 
 # --form-string sends the agent values verbatim (-F would treat a leading @ or < as a file).
