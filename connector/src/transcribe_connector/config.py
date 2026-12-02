@@ -18,6 +18,9 @@ class Settings(BaseSettings):
 
     # Which PBX this is; travels with every message for the transcription server's logs
     pbx_id: str
+    # CommCenter tenant for this PBX's calls: its client_key (e.g. 100 for Adams).
+    # Blank = the transcription server's COMM_CENTER_TENANT_ID.
+    commcenter_tenant_id: str = ""
 
     # Spool shared with the FreePBX module (bind mount of /var/spool/asterisk/blustar-transcribe)
     spool_path: str = "/spool"

@@ -40,7 +40,7 @@ def env(tmp_path):
 def make_spool(env, uploader=None, sender=None, max_attempts=3):
     rec_root, spool_root = env
     return Spool(str(spool_root), str(rec_root), "Transcripts/Audio", "pbx-test",
-                 uploader or FakeUploader(), sender or FakeSender(), max_attempts)
+                 uploader or FakeUploader(), sender or FakeSender(), max_attempts, tenant_id="100")
 
 
 def add_job(env, name="q5000-5551234-20261202-101500-1700000000.123.wav", **extra):
@@ -69,7 +69,7 @@ def test_success_uploads_then_sends_then_clears(env):
     assert up.calls[0][1] == f"Transcripts/Audio/{name}"
     body, mid = tx.calls[0]
     assert body["fileName"] == name and body["blobPath"] == f"Transcripts/Audio/{name}"
-    assert body["agentExt"] == "201" and body["pbxId"] == "pbx-test"
+    assert body["agentExt"] == "201" and body["pbxId"] == "pbx-test" and body["tenantId"] == "100"
     assert mid == f"pbx-test:{name}"
     assert not (env[1] / "pending" / f"{name}.json").exists()
     assert read_result(env, name)["status"] == "success"

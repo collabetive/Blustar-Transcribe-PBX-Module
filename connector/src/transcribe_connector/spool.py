@@ -65,7 +65,7 @@ class Status:
 
 class Spool:
     def __init__(self, root: str, recordings_root: str, blob_folder: str, pbx_id: str,
-                 uploader: Uploader, sender: Sender, max_attempts: int):
+                 uploader: Uploader, sender: Sender, max_attempts: int, tenant_id: str = ""):
         self.root = root
         self.pending_dir = os.path.join(root, "pending")
         self.results_dir = os.path.join(root, "results")
@@ -73,6 +73,7 @@ class Spool:
         self.recordings_root = os.path.realpath(recordings_root)
         self.blob_folder = blob_folder.strip("/")
         self.pbx_id = pbx_id
+        self.tenant_id = tenant_id
         self.uploader = uploader
         self.sender = sender
         self.max_attempts = max_attempts
@@ -154,6 +155,7 @@ class Spool:
                 "fileName": file_name,
                 "blobPath": blob_path,
                 "pbxId": self.pbx_id,
+                "tenantId": self.tenant_id,
                 "agentExt": job.get("agentExt", ""),
                 "agentName": job.get("agentName", ""),
                 "queue": job.get("queue", ""),

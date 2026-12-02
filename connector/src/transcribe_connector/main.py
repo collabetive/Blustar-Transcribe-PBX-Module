@@ -32,6 +32,7 @@ def main() -> None:
         uploader=uploader,
         sender=publisher,
         max_attempts=settings.max_attempts,
+        tenant_id=settings.commcenter_tenant_id,
     )
 
     stop = threading.Event()
