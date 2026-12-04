@@ -60,11 +60,12 @@ Every transfer is logged to a MySQL/MariaDB table so administrators can audit wh
  └──────────────────────────────────────┘
 ```
 
-The module ships three execution surfaces:
+The module ships four execution surfaces:
 
 1. **Admin UI** — PHP pages rendered inside FreePBX for settings, connection testing, and viewing transfer history.
 2. **Bash uploader** — invoked by Asterisk after every recording, decoupled from PHP so it stays fast and lightweight.
 3. **CLI logger** — a small PHP helper run by the bash script to record results into the FreePBX database without inlining PHP into shell.
+ 4. **CLI agent lookup** — a PHP helper the bash script runs before uploading. Queue and ring-group recordings only carry the queue number in their filename, so it resolves who answered from Asterisk's `queue_log` and CDR and the uploader sends it as `agent_ext`, `agent_name` and `queue` form fields.
 
 ---
 
@@ -88,6 +89,7 @@ Blustar-Transcribe-PBX-Module/
     │   └── transcription.js            # AJAX, key visibility toggle, purge confirm
     └── agi-bin/
         ├── transcription-upload.sh     # Post-recording uploader (Asterisk runs this)
+        ├── transcription-agent.php     # CLI helper: who answered (queue_log / CDR lookup)
         └── transcription-log.php       # CLI helper called by the uploader
 ```
 
@@ -107,6 +109,7 @@ Blustar-Transcribe-PBX-Module/
 2. **Installs the agi scripts** into `/var/lib/asterisk/agi-bin/` with mode `0755` and `asterisk:asterisk` ownership:
    - `transcription-upload.sh`
    - `transcription-log.php`
+   - `transcription-agent.php`
 3. **Hooks Asterisk's recording subsystem** by editing `/etc/asterisk/globals_custom.conf` and appending:
    ```
    MIXMON_POST = /var/lib/asterisk/agi-bin/transcription-upload.sh ^{MIXMONITOR_FILENAME} ; transcription-module
@@ -117,7 +120,7 @@ Blustar-Transcribe-PBX-Module/
 
 - Removes the marker line from `globals_custom.conf`
 - Drops `transcription_log`
-- Deletes both agi scripts
+- Deletes all three agi scripts
 - Deletes `/etc/asterisk/transcription.conf`
 
 > The settings table managed by FreePBX's `FreePBX_Helpers` is **not** dropped on uninstall; FreePBX cleans those rows itself when the module is removed.

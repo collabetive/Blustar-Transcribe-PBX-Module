@@ -9,6 +9,7 @@ No manual uploads. No batch jobs. Just hang up the phone, and the transcript is 
 ## What you get
 
 - **Automatic transcription of every recorded call.** As soon as a call finishes, the recording is sent to your BluStar transcription server.
+- **Knows who took the call.** Queue and ring-group recordings are tagged with the agent's extension and name, looked up from Asterisk's own queue log and call records.
 - **A simple settings page.** Point the module at your server, paste in your API key, and you're done.
 - **Built-in connection test.** One click confirms the server is reachable and your API key works.
 - **Transfer history at a glance.** See which recordings uploaded successfully and which didn't, with timestamps and error messages.

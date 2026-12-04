@@ -21,6 +21,7 @@ $logs = $module->getLogs($page, 50, $statusFilter);
                         <label for="status-filter">Filter by status:</label>
                         <select name="status" id="status-filter" class="form-control" onchange="this.form.submit()">
                             <option value="">All</option>
+                            <option value="queued" <?= $statusFilter === 'queued' ? 'selected' : '' ?>>Queued</option>
                             <option value="success" <?= $statusFilter === 'success' ? 'selected' : '' ?>>Success</option>
                             <option value="error" <?= $statusFilter === 'error' ? 'selected' : '' ?>>Error</option>
                         </select>
@@ -62,6 +63,7 @@ $logs = $module->getLogs($page, 50, $statusFilter);
                                 <?php
                                 $badgeClass = match ($row['status']) {
                                     'success' => 'label-success',
+                                    'queued'  => 'label-info',
                                     'error'   => 'label-danger',
                                     default   => 'label-warning',
                                 };
