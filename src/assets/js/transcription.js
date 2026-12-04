@@ -63,8 +63,24 @@
         xhr.send('command=' + encodeURIComponent(command) + '&csrf_token=' + encodeURIComponent(csrfToken()));
     }
 
+    function connectorMode() {
+        var c = document.getElementById('delivery_connector');
+        return !!(c && c.checked);
+    }
+
+    // Show the transcription server fields only for direct HTTP delivery
+    function syncDelivery() {
+        var section = document.getElementById('server-section');
+        if (section) section.classList.toggle('hidden', connectorMode());
+    }
+    ['delivery_connector', 'delivery_http'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.addEventListener('change', syncDelivery);
+    });
+
     // Client-side validation before testing
     function validateRequired() {
+        if (connectorMode()) return true;
         var host = document.getElementById('server_host');
         var key = document.getElementById('api_key');
         var missing = [];

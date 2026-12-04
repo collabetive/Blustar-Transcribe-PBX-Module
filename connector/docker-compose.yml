@@ -1,0 +1,23 @@
+# Runs on the PBX. Install the BluStar Transcription FreePBX module first (it creates
+# the spool and hands each recording to this container), set Delivery = Connector.
+services:
+  transcribe-connector:
+    image: collabetive-1.tail90e289.ts.net:5000/blustar-transcribe-connector:latest
+    container_name: blustar-transcribe-connector
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # Job spool shared with the FreePBX module
+      - /var/spool/asterisk/blustar-transcribe:/spool
+      # Recordings, read-only, at the same path as on the host (job files carry host paths)
+      - /var/spool/asterisk/monitor:/var/spool/asterisk/monitor:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

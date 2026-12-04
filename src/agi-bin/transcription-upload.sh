@@ -2,7 +2,10 @@
 set -uo pipefail
 
 # FreePBX Transcription Module - Post-call recording upload script
-# Uploads recording to transcription server via HTTP and triggers transcription.
+# DELIVERY=connector (default for new installs): hands the recording to the
+#   BluStar transcribe connector container, which uploads it to blob storage and
+#   sends it to the transcription server over Azure Service Bus.
+# DELIVERY=http (legacy): uploads it straight to the transcription server.
 #
 # Called by FreePBX after a call recording completes.
 # Usage (full path mode):   transcription-upload.sh /full/path/to/recording.wav
@@ -13,6 +16,8 @@ set -uo pipefail
 CONF_FILE="/etc/asterisk/transcription.conf"
 LOG_TAG="transcription-upload"
 LOG_HELPER="/var/lib/asterisk/agi-bin/transcription-log.php"
+AGENT_HELPER="/var/lib/asterisk/agi-bin/transcription-agent.php"
+QUEUE_HELPER="/var/lib/asterisk/agi-bin/transcription-queue.php"
 MONITOR_DIR="/var/spool/asterisk/monitor"
 
 # Log to database via helper script
@@ -58,21 +63,57 @@ if [ ! -f "$RECORDING_PATH" ]; then
     exit 1
 fi
 
+DELIVERY="${DELIVERY:-http}"
+
 # Validate required config
-if [ -z "$SERVER_HOST" ] || [ -z "$API_KEY" ]; then
+if [ "$DELIVERY" = "http" ] && { [ -z "${SERVER_HOST:-}" ] || [ -z "${API_KEY:-}" ]; }; then
     logger -t "$LOG_TAG" "ERROR: Missing required config (SERVER_HOST or API_KEY)"
     exit 1
 fi
 
 SERVER_PORT="${SERVER_PORT:-8600}"
 
-# --- Upload file and trigger transcription in one request ---
+# --- Resolve who answered ---
+# Queue (and ring group) recordings only carry the queue number in their name;
+# the helper reads the agent from Asterisk's queue_log / CDR. Blank when unknown.
+AGENT_EXT=""
+AGENT_NAME=""
+QUEUE=""
+if [ -x "$AGENT_HELPER" ]; then
+    mapfile -t AGENT_INFO < <(/usr/bin/php "$AGENT_HELPER" "$FILENAME" 2>/dev/null)
+    AGENT_EXT="${AGENT_INFO[0]:-}"
+    AGENT_NAME="${AGENT_INFO[1]:-}"
+    QUEUE="${AGENT_INFO[2]:-}"
+    logger -t "$LOG_TAG" "Agent for $FILENAME: ext='${AGENT_EXT}' name='${AGENT_NAME}' queue='${QUEUE}'"
+fi
+
+# --- Connector: queue the recording for the transcribe connector container ---
+if [ "$DELIVERY" = "connector" ]; then
+    ERR_FILE=$(mktemp)
+    if /usr/bin/php "$QUEUE_HELPER" "$RECORDING_PATH" "$AGENT_EXT" "$AGENT_NAME" "$QUEUE" 2>"$ERR_FILE"; then
+        rm -f "$ERR_FILE"
+        logger -t "$LOG_TAG" "Queued $FILENAME for the transcribe connector"
+        log_result "$FILENAME" "queued" ""
+        exit 0
+    fi
+    ERR=$(head -c 500 "$ERR_FILE" 2>/dev/null)
+    rm -f "$ERR_FILE"
+    logger -t "$LOG_TAG" "ERROR: Could not queue $FILENAME for the connector: $ERR"
+    log_result "$FILENAME" "error" "Could not queue for connector: $ERR"
+    exit 1
+fi
+
+# --- Direct HTTP (legacy): upload file and trigger transcription in one request ---
 logger -t "$LOG_TAG" "Uploading $FILENAME to http://${SERVER_HOST}:${SERVER_PORT}/upload"
 
+# --form-string sends the agent values verbatim (-F would treat a leading @ or < as a file).
 RESPONSE=$(curl -s -w "\n%{http_code}" \
     -X POST \
     -H "X-API-KEY: ${API_KEY}" \
     -F "file=@${RECORDING_PATH}" \
+    --form-string "agent_ext=${AGENT_EXT}" \
+    --form-string "agent_name=${AGENT_NAME}" \
+    --form-string "queue=${QUEUE}" \
     --connect-timeout 10 \
     --max-time 300 \
     "http://${SERVER_HOST}:${SERVER_PORT}/upload" 2>&1)
